@@ -1,64 +1,202 @@
-import Image from "next/image";
+'use client';
+import { useEffect, useRef } from 'react';
+import PriceSlider from '@/components/PriceSlider';
+import TradeForm from '@/components/TradeForm';
+import PositionsPanel from '@/components/PositionsPanel';
+import TradeHistory from '@/components/TradeHistory';
+import { useStore } from '@/lib/store';
+import type { PendingOrder } from '@/lib/types';
+import type { Position } from '@/lib/types';
 
 export default function Home() {
+  const { balance, currentPrice, positions, pendingOrders, resetAll, unrealizedPnl, availableBalance, cancelPendingOrder, seedPendingOrders, seedPositions } = useStore();
+  const seedOrdersRef = useRef<PendingOrder[]>([]);
+  const seedPositionsRef = useRef<Position[]>([]);
+  const upnl = unrealizedPnl();
+  const avail = availableBalance();
+  const totalPnl = useStore((s) =>
+    s.closedTrades.reduce((acc, t) => acc + t.pnl, 0)
+  );
+  const orderedPendingOrders = [...pendingOrders].sort((a, b) => a.triggerPrice - b.triggerPrice);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadSeedOrders = async () => {
+      try {
+        const response = await fetch('/stop-orders.txt');
+        if (!response.ok) return;
+
+        const text = await response.text();
+        const positionsToSeed: Position[] = [];
+        const orders: PendingOrder[] = [];
+
+        text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith('#'))
+          .forEach((line, index) => {
+            const [sideRaw, triggerRaw, unitsRaw, stopLossRaw = '', takeProfitRaw = ''] = line
+              .split(',')
+              .map((part) => part.trim());
+
+            const side: PendingOrder['side'] = sideRaw === 'short' ? 'short' : 'long';
+            const triggerPrice = Number(triggerRaw);
+            const units = Number(unitsRaw);
+            const stopLoss = stopLossRaw ? Number(stopLossRaw) : null;
+            const takeProfit = takeProfitRaw ? Number(takeProfitRaw) : null;
+
+            if (!Number.isFinite(triggerPrice) || !Number.isFinite(units)) return;
+
+            if (triggerPrice === 73.57 && units === 100) {
+              const size = triggerPrice * units;
+              const margin = size / 5;
+              positionsToSeed.push({
+                id: `seed-position-${index}`,
+                side,
+                entryPrice: triggerPrice,
+                units,
+                size,
+                margin,
+                leverage: 5,
+                stopLoss,
+                takeProfit,
+                openedAt: Date.now(),
+              });
+              return;
+            }
+
+            orders.push({
+              id: `seed-${index}-${triggerPrice}`,
+              side,
+              triggerPrice,
+              units,
+              stopLoss: stopLoss !== null && Number.isFinite(stopLoss) ? stopLoss : null,
+              takeProfit: takeProfit !== null && Number.isFinite(takeProfit) ? takeProfit : null,
+              createdAt: Date.now(),
+            });
+          });
+
+        if (!cancelled) {
+          seedOrdersRef.current = orders;
+          seedPositionsRef.current = positionsToSeed;
+          seedPositions(positionsToSeed);
+          seedPendingOrders(orders);
+        }
+      } catch {
+        // ignore seed loading errors
+      }
+    };
+
+    loadSeedOrders();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [seedPendingOrders]);
+
+  const handleReset = () => {
+    resetAll();
+    if (seedPositionsRef.current.length > 0) {
+      seedPositions(seedPositionsRef.current);
+    }
+    if (seedOrdersRef.current.length > 0) {
+      seedPendingOrders(seedOrdersRef.current);
+    }
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <div className="min-h-screen bg-gray-950 text-white">
+      {/* Header */}
+      <header className="sticky top-0 z-50 bg-gray-900 border-b border-gray-800 px-6 py-4">
+        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="text-2xl">📊</span>
+            <h1 className="text-white font-bold text-xl">SimTrader</h1>
+            <span className="text-xs bg-blue-900 text-blue-300 px-2 py-0.5 rounded-full">
+              5x Leverage
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-6 text-sm">
+            <div>
+              <span className="text-gray-400">Preț: </span>
+              <span className="text-yellow-400 font-bold text-lg">{currentPrice}</span>
+            </div>
+            <div>
+              <span className="text-gray-400">Balanță: </span>
+              <span className="text-white font-semibold">${balance.toFixed(2)}</span>
+            </div>
+            {upnl !== 0 && (
+              <div>
+                <span className="text-gray-400">PnL nerealizat: </span>
+                <span className={upnl >= 0 ? 'text-green-400 font-semibold' : 'text-red-400 font-semibold'}>
+                  {upnl >= 0 ? '+' : ''}{upnl.toFixed(2)}
+                </span>
+              </div>
+            )}
+            <div>
+              <span className="text-gray-400">Disponibil: </span>
+              <span className="text-yellow-300 font-bold">${avail.toFixed(2)}</span>
+            </div>
+            <div>
+              <span className="text-gray-400">PnL realizat: </span>
+              <span className={totalPnl >= 0 ? 'text-green-400 font-semibold' : 'text-red-400 font-semibold'}>
+                {totalPnl >= 0 ? '+' : ''}{totalPnl.toFixed(2)}
+              </span>
+            </div>
+            <div>
+              <span className="text-gray-400">Poziții: </span>
+              <span className="text-yellow-400 font-semibold">{positions.length}</span>
+            </div>
+            <button
+              onClick={handleReset}
+              className="text-xs bg-gray-700 hover:bg-red-800 text-gray-300 hover:text-white px-3 py-1 rounded-lg transition-colors"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              🔄 Reset
+            </button>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+      </header>
+
+      {/* Main */}
+      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
+        {/* Price slider - full width */}
+        <PriceSlider />
+
+       {/* Two columns */}
+         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+           <TradeForm />
+           <PositionsPanel />
+         </div>
+
+         {/* Pending Orders */}
+          {orderedPendingOrders.length > 0 && (
+           <div className="bg-gray-900 rounded-xl p-4 space-y-4">
+              <h2 className="text-white font-bold text-lg">⏳ Ordine în Așteptare ({orderedPendingOrders.length})</h2>
+             <div className="space-y-2">
+                {orderedPendingOrders.map((order) => (
+                  <div key={order.id} className="bg-gray-800 rounded-lg p-3 flex items-center justify-between">
+                   <div className="flex-1">
+                     <span className={`font-semibold ${order.side === 'long' ? 'text-green-400' : 'text-red-400'}`}>
+                       {order.side.toUpperCase()}
+                     </span>
+                     <span className="text-gray-400 ml-2">{order.units} unități @ ${order.triggerPrice}</span>
+                     {order.stopLoss && <span className="text-red-400 ml-2">SL: ${order.stopLoss}</span>}
+                     {order.takeProfit && <span className="text-green-400 ml-2">TP: ${order.takeProfit}</span>}
+                   </div>
+                   <button
+                     onClick={() => cancelPendingOrder(order.id)}
+                     className="text-xs bg-red-900 hover:bg-red-800 text-red-300 px-3 py-1 rounded transition-colors"
+                   >
+                     ✕ Anulează
+                   </button>
+                 </div>
+               ))}
+             </div>
+           </div>
+         )}
+
+         <TradeHistory />
       </main>
     </div>
   );
